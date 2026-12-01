@@ -94,8 +94,9 @@ struct GeneralPane: View {
                     + "keeps going. The lock screen becomes see-through with a small badge "
                     + "instead of the black shield. Any app on this Mac can send input in "
                     + "this mode — Medusa is an input shield, not a security boundary. "
-                    + "The blur hides the screen from people nearby; it is left out of "
-                    + "screenshots, so agents still see the screen sharp. "
+                    + "The blur hides the screen from people nearby; the overlay is marked as "
+                    + "excluded from screen capture, so agents normally still see the "
+                    + "screen sharp (this depends on how an app captures the screen). "
                     + "Applies from the next lock.")
             }
 

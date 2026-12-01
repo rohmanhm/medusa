@@ -305,7 +305,7 @@ final class LockControllerTests: XCTestCase {
         XCTAssertEqual(focusCaptured, 0)
     }
 
-    func testAnAgentModeUnlockReleasesEverything() {
+    func testAnAgentModeUnlockReleasesEverythingAndHandsFocusBack() {
         let lock = makeAgentLock()
         lock.lock()
 
@@ -316,6 +316,43 @@ final class LockControllerTests: XCTestCase {
         XCTAssertFalse(lock.isLocked)
         XCTAssertFalse(shield.isShown)
         XCTAssertFalse(tap.isActive)
+        XCTAssertFalse(tap.agentMode)
+        // Medusa took focus for the dialog; the agent's app gets it back.
+        XCTAssertEqual(focusRestored, 1)
+    }
+
+    /// Agent mode swallows the real mouse, so an alert of ours (keep-awake
+    /// failed) must open the same door the unlock dialog does — otherwise it
+    /// could not be dismissed until the backstop fired.
+    func testAnAlertOverAnAgentModeLockCanBeClicked() {
+        let lock = makeAgentLock()
+        lock.lock()
+        XCTAssertEqual(tap.isAuthenticating?(), false)
+
+        lock.withShieldLowered {
+            XCTAssertEqual(tap.isAuthenticating?(), true)
+            XCTAssertEqual(shield.windowsPassClicksThrough, [false])
+        }
+
+        XCTAssertEqual(tap.isAuthenticating?(), false)
+        XCTAssertEqual(shield.windowsPassClicksThrough, [true])
+        XCTAssertTrue(lock.isLocked)
+    }
+
+    /// A real key or click while the dialog is up means someone is there.
+    func testRealInputAtTheDialogRestartsTheAgentModeTimeout() {
+        let lock = makeAgentLock(authTimeout: 0.6)
+        lock.lock()
+
+        tap.cue()
+        spin(0.4)
+        tap.cue()
+        spin(0.4)
+        XCTAssertEqual(dialog.cancelled, 0, "0.8 s in, but the second cue restarted the 0.6 s timeout")
+        XCTAssertTrue(dialog.isUp)
+
+        spin(0.6)
+        XCTAssertEqual(dialog.cancelled, 1)
     }
 
     /// The mode is latched per lock: flipping the setting mid-lock must not
@@ -326,10 +363,18 @@ final class LockControllerTests: XCTestCase {
         lock.lock()
         agentMode = false
 
+        // Force the full re-arm path a wake takes when the tap and the shield
+        // were torn down: both must come back in the latched mode, not the
+        // setting's current value.
+        tap.stop()
+        tap.agentMode = false
+        shield.hide()
         lock.handleSessionEvent(.didWake)
         spin()
 
+        XCTAssertTrue(tap.isActive)
         XCTAssertTrue(tap.agentMode)
         XCTAssertEqual(shield.windowsPassClicksThrough, [true])
+        XCTAssertEqual(shield.windowsAreSeeThrough, [true])
     }
 }

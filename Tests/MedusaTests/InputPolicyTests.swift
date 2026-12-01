@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import Medusa
 
@@ -16,6 +17,24 @@ final class InputPolicyTests: XCTestCase {
             agentMode: agentMode,
             authenticating: authenticating
         )
+    }
+
+    // MARK: Event types the tap sees
+
+    func testEveryEventTypeInTheTapMaskMapsToAKind() {
+        XCTAssertEqual(InputTap.kind(of: .keyDown), .keyDown)
+        XCTAssertEqual(InputTap.kind(of: .keyUp), .keyOther)
+        XCTAssertEqual(InputTap.kind(of: .flagsChanged), .keyOther)
+        XCTAssertEqual(InputTap.kind(of: .scrollWheel), .scroll)
+        for type in [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown] {
+            XCTAssertEqual(InputTap.kind(of: type), .mouseDown)
+        }
+        for type in [CGEventType.leftMouseUp, .rightMouseUp, .otherMouseUp] {
+            XCTAssertEqual(InputTap.kind(of: type), .mouseOther)
+        }
+        // Not in the mask (the cursor must stay free) — passed untouched.
+        XCTAssertNil(InputTap.kind(of: .mouseMoved))
+        XCTAssertNil(InputTap.kind(of: .tapDisabledByTimeout))
     }
 
     // MARK: Classic lock (agent mode off) — unchanged behavior

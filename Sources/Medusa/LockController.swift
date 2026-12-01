@@ -66,6 +66,11 @@ final class LockController {
     private let rememberFocus: () -> () -> Void
     private var restoreFocus: (() -> Void)?
 
+    /// True while an AppKit alert is up over the lowered shield. Agent mode
+    /// swallows the real mouse, so without this the alert could not be
+    /// dismissed until the backstop fired.
+    private var shieldLoweredForAlert = false
+
     /// Notifies observers (the menu bar) that lock state changed.
     var onStateChange: (() -> Void)?
 
@@ -93,7 +98,7 @@ final class LockController {
         permissionsGranted: @escaping () -> Bool = { Permissions.allGranted },
         keepAwake: KeepAwakeController = KeepAwakeController(),
         agentMode: @escaping () -> Bool = { AppSettings.agentPassThrough },
-        agentAuthTimeout: TimeInterval = 30,
+        agentAuthTimeout: TimeInterval = 60,
         rememberFocus: @escaping () -> () -> Void = LockController.rememberFrontmostApp
     ) {
         self.maxLockDurationOverride = maxLockDuration
@@ -169,11 +174,15 @@ final class LockController {
     }
 
     /// Point the tap at this lock: the unlock cue, the latched mode, and the
-    /// live "is the dialog up" answer agent mode needs per event.
+    /// live "must the real mouse get through" answer agent mode needs per
+    /// event — true while the unlock dialog, or an alert of ours, is up.
     private func armTap() {
         tap.onInteraction = { [weak self] in self?.beginAuth() }
         tap.agentMode = agentModeThisLock
-        tap.isAuthenticating = { [weak self] in self?.auth.isAuthenticating ?? false }
+        tap.isAuthenticating = { [weak self] in
+            guard let self else { return false }
+            return self.auth.isAuthenticating || self.shieldLoweredForAlert
+        }
     }
 
     /// Manual unlock request (e.g. from the menu) — routes through the same auth
@@ -192,7 +201,9 @@ final class LockController {
         }
         let wasAuthenticating = auth.isAuthenticating
         if !wasAuthenticating { shield.setAuthMode(true) }
+        shieldLoweredForAlert = true
         work()
+        shieldLoweredForAlert = false
         if isLocked, !auth.isAuthenticating {
             shield.setAuthMode(false)
         }
@@ -208,7 +219,11 @@ final class LockController {
 
         // Dialog already up — leave it alone. The next click/Enter after it
         // dismisses will cue again (InputTap no longer latches across attempts).
-        guard !auth.isAuthenticating else { return }
+        guard !auth.isAuthenticating else {
+            // Someone is at the dialog: give them a fresh timeout.
+            if agentModeThisLock { startAuthTimeout() }
+            return
+        }
 
         if agentModeThisLock {
             // Only the first attempt of a run captures: on a retry Medusa is
@@ -286,11 +301,11 @@ final class LockController {
         stopBackstop()
         stopSessionObservers()
         stopAuthTimeout()
-        restoreFocus = nil
         auth.reset()
         tap.stop()
         tap.agentMode = false
         agentModeThisLock = false
+        shieldLoweredForAlert = false
         shield.hide()
         keepAwake.setLockHold(nil)
         wedgeCount = 0
@@ -298,6 +313,9 @@ final class LockController {
         forceKeepAwakeThisLock = false
         systemScreenLocked = false
         isLocked = false
+        // Medusa took focus for the unlock dialog; give it back to the app
+        // that had it. A no-op unless agent mode captured one.
+        returnFocus()
         onStateChange?()
     }
 

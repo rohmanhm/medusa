@@ -39,8 +39,10 @@ login password.
   the lock stops your *real* keyboard and mouse but lets apps keep typing,
   clicking and seeing the screen, so an AI agent that drives the Mac keeps
   working while you're away. The black shield becomes a see-through overlay
-  with a small badge that stays out of screenshots, and can optionally blur
-  the screen for people nearby (agents still see it sharp). Any app on the Mac can
+  with a small badge, marked as excluded from screen capture, and can
+  optionally blur the screen for people nearby. Agents normally still see the
+  screen sharp; that depends on how an app captures it (checked with
+  `screencapture` on macOS 27). Any app on the Mac can
   send input in this mode — it is an input shield, not a security boundary.
 - **Can't trap you** — a canceled unlock always lets you try again, a wedged
   auth dialog fails open, and an absolute backstop releases the lock no matter
@@ -230,8 +232,10 @@ from "just works" to "last resort":
    15 minutes to never). It rarely fires, because Touch ID lifts the lock in
    seconds — it's the guarantee that force-shutdown is never required.
 
-Because mouse clicks are **never** swallowed, macOS's own reserved escapes stay
-usable as well:
+Because mouse clicks are **never** swallowed by the classic lock, macOS's own
+reserved escapes stay usable as well. (Agent mode is the exception: it swallows
+real clicks unless the unlock dialog is up, so the Force Quit window is not
+clickable there — the other escapes above are unchanged.)
 
 - **⌘⌥⎋ (Force Quit)** — the Force Quit window stays clickable; force-quit
   Medusa and input returns instantly.
@@ -248,7 +252,7 @@ replacement — but unlike a raw event-tap locker, it will not strand you.
 | Piece | Implementation |
 | --- | --- |
 | Input blocking | Active session-level `CGEventTap` (head-insert) that returns `nil` to swallow keyboard + scroll. Mouse events always pass through — the shield window absorbs the click. |
-| Agent mode | The tap reads each event's source process (`eventSourceUnixProcessID`): hardware input has none and is swallowed, input an app posts passes. The shield turns clear, click-through and capture-excluded, so the tap also swallows real clicks — except while the auth dialog is up. An unanswered auth dialog is taken down after 30 s and focus returns to the app that had it. |
+| Agent mode | The tap reads each event's source process (`eventSourceUnixProcessID`): hardware input has none and is swallowed, input an app posts passes. The shield turns clear, click-through and capture-excluded, so the tap also swallows real clicks — except while the auth dialog is up. An unanswered auth dialog is taken down after 60 s and focus returns to the app that had it. |
 | Unlock under lock | Touch ID never touches the event stream; password typing bypasses the tap via macOS Secure Event Input; mouse is always live so the dialog stays clickable. |
 | Lock screen | One borderless `NSWindow` per display at `CGShieldingWindowLevel()`, dropped to the screen-saver level during auth so the system dialog shows on top. |
 | Stay awake | `IOPMAssertionCreateWithName` with `PreventUserIdleDisplaySleep`. |
