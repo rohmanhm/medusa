@@ -217,7 +217,11 @@ final class SelfTestRunner: NSObject, NSApplicationDelegate {
         // mouse are blocked, input an app posts passes, the shield is see-through.
         let agentMode = CommandLine.arguments.contains("--agent")
         power.begin()
-        shield.show(agentMode: agentMode)
+        // `--blur` / `--no-blur` force the agent-mode blur either way.
+        let blurred: Bool? = CommandLine.arguments.contains("--blur") ? true
+            : CommandLine.arguments.contains("--no-blur") ? false : nil
+        shield.show(agentMode: agentMode, blurred: blurred)
+        if CommandLine.arguments.contains("--capturable") { shield.setHiddenFromCapture(false) }
         tap.agentMode = agentMode
         guard tap.start() else {
             shield.hide()

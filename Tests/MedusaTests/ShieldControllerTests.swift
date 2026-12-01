@@ -118,6 +118,35 @@ final class ShieldControllerTests: XCTestCase {
         shield.hide()
     }
 
+    func testAnAgentModeShieldCanBlurTheScreenAndStaysClickThroughAndOutOfCapture() {
+        let shield = ShieldController(frames: { [unowned self] in self.layout })
+        shield.show(agentMode: true, blurred: true)
+
+        XCTAssertEqual(shield.windowsAreBlurred, [true])
+        // The blur must not cost agents anything: still click-through, still
+        // excluded from the screenshots they work from.
+        XCTAssertEqual(shield.windowsPassClicksThrough, [true])
+        XCTAssertEqual(shield.windowsHiddenFromCapture, [true])
+        shield.hide()
+    }
+
+    func testAnAgentModeShieldWithoutBlurLeavesTheScreenClear() {
+        let shield = ShieldController(frames: { [unowned self] in self.layout })
+        shield.show(agentMode: true, blurred: false)
+
+        XCTAssertEqual(shield.windowsAreBlurred, [false])
+        shield.hide()
+    }
+
+    func testAClassicShieldIsNeverBlurredEvenIfAskedTo() {
+        let shield = ShieldController(frames: { [unowned self] in self.layout })
+        shield.show(agentMode: false, blurred: true)
+
+        XCTAssertEqual(shield.windowsAreBlurred, [false])
+        XCTAssertEqual(shield.windowsAreSeeThrough, [false])
+        shield.hide()
+    }
+
     func testAClassicLockAfterAnAgentModeLockIsOpaqueAgain() {
         let shield = ShieldController(frames: { [unowned self] in self.layout })
         shield.show(agentMode: true)

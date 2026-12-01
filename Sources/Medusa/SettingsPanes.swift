@@ -27,6 +27,7 @@ struct GeneralPane: View {
     @AppStorage(AppSettings.Keys.lockOnLaunch) private var lockOnLaunch = false
     @AppStorage(AppSettings.Keys.backstopMinutes) private var backstopMinutes = 240
     @AppStorage(AppSettings.Keys.agentPassThrough) private var agentPassThrough = false
+    @AppStorage(AppSettings.Keys.agentBlurScreen) private var agentBlurScreen = false
     @AppStorage(AppSettings.Keys.systemLockPreemptEnabled) private var systemLockPreempt = false
     @AppStorage(AppSettings.Keys.systemLockPreemptIdleMinutes) private var preemptIdleMinutes = 5
 
@@ -83,6 +84,8 @@ struct GeneralPane: View {
 
             Section {
                 Toggle("Let AI apps keep working while locked", isOn: $agentPassThrough)
+                Toggle("Blur the screen while locked", isOn: $agentBlurScreen)
+                    .disabled(!agentPassThrough)
             } header: {
                 Text("AI Agents")
             } footer: {
@@ -91,6 +94,8 @@ struct GeneralPane: View {
                     + "keeps going. The lock screen becomes see-through with a small badge "
                     + "instead of the black shield. Any app on this Mac can send input in "
                     + "this mode — Medusa is an input shield, not a security boundary. "
+                    + "The blur hides the screen from people nearby; it is left out of "
+                    + "screenshots, so agents still see the screen sharp. "
                     + "Applies from the next lock.")
             }
 

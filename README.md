@@ -39,7 +39,8 @@ login password.
   the lock stops your *real* keyboard and mouse but lets apps keep typing,
   clicking and seeing the screen, so an AI agent that drives the Mac keeps
   working while you're away. The black shield becomes a see-through overlay
-  with a small badge that stays out of screenshots. Any app on the Mac can
+  with a small badge that stays out of screenshots, and can optionally blur
+  the screen for people nearby (agents still see it sharp). Any app on the Mac can
   send input in this mode — it is an input shield, not a security boundary.
 - **Can't trap you** — a canceled unlock always lets you try again, a wedged
   auth dialog fails open, and an absolute backstop releases the lock no matter

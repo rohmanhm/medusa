@@ -51,6 +51,8 @@ final class ShieldController {
     /// (see `InputPolicy`). While the auth dialog is up the overlays absorb
     /// clicks again, so a click meant for the dialog can't land on an app.
     private var agentMode = false
+    /// Agent mode only: blur what's behind the overlay (latched per lock).
+    private var agentBlur = false
 
     /// The display layout to cover, one frame per display. Injected so the
     /// rebuild path can be driven without real screens.
@@ -65,6 +67,9 @@ final class ShieldController {
     var windowsAreSeeThrough: [Bool] { windows.map { !$0.isOpaque } }
     var windowsHiddenFromCapture: [Bool] { windows.map { $0.sharingType == .none } }
     var windowsCanBecomeKey: [Bool] { windows.map(\.canBecomeKey) }
+    var windowsAreBlurred: [Bool] {
+        windows.map { ($0.contentView as? AgentShieldContentView)?.isBlurred ?? false }
+    }
 
     /// The display layout the current overlays were built for. `screensChanged`
     /// compares against this so a notification that doesn't actually change the
@@ -79,10 +84,19 @@ final class ShieldController {
         ))
     }
 
-    func show(agentMode: Bool = false) {
+    /// Verification seam for `--lock-test --capturable`: lets a screenshot
+    /// include the overlay, to prove what a person at the screen sees. The app
+    /// never calls this — agent-mode overlays stay out of capture.
+    func setHiddenFromCapture(_ hidden: Bool) {
+        windows.forEach { $0.sharingType = hidden ? .none : .readOnly }
+    }
+
+    /// - Parameter blurred: agent mode only. Nil reads the user's setting.
+    func show(agentMode: Bool = false, blurred: Bool? = nil) {
         guard !isShown else { return }
         isShown = true
         self.agentMode = agentMode
+        agentBlur = agentMode && (blurred ?? AppSettings.agentBlurScreen)
         rebuild()
         NotificationCenter.default.addObserver(
             self,
@@ -105,6 +119,7 @@ final class ShieldController {
         screenSignature = []
         isAuthenticating = false
         agentMode = false
+        agentBlur = false
         isShown = false
     }
 
@@ -198,7 +213,7 @@ final class ShieldController {
             window.allowsKey = false
             // Keep the lock badge out of the screenshots agents work from.
             window.sharingType = .none
-            window.contentView = AgentShieldContentView(frame: contentFrame)
+            window.contentView = AgentShieldContentView(frame: contentFrame, blurred: agentBlur)
         } else {
             window.backgroundColor = .black
             window.isOpaque = true
@@ -214,7 +229,9 @@ final class ShieldController {
 }
 
 /// The agent-mode lock screen: nothing but a small badge, so the apps an AI
-/// agent is driving stay fully visible. The badge names the state for a
+/// agent is driving stay fully visible. Optionally the whole screen is blurred
+/// for people in the room — the overlay is excluded from screen capture, so an
+/// agent's screenshots still show the screen sharp. The badge names the state for a
 /// passer-by, then shrinks to a lock glyph so it isn't a static block burning
 /// into an OLED panel. While the auth dialog is up the whole screen dims, which
 /// both reads as "locked" and gives stray clicks something to land on.
@@ -226,11 +243,27 @@ final class AgentShieldContentView: NSView {
     private let pill = NSView()
     private let label = NSTextField(labelWithString: AgentShieldContentView.fullText)
     private var collapseTimer: Timer?
+    private var blurView: NSVisualEffectView?
 
-    override init(frame frameRect: NSRect) {
+    var isBlurred: Bool { blurView != nil }
+
+    init(frame frameRect: NSRect, blurred: Bool = false) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
+
+        if blurred {
+            // Behind-window blur of the live screen. Always active: Medusa is
+            // never the frontmost app in agent mode, and an inactive material
+            // would fall back to a flat, see-through fill.
+            let blur = NSVisualEffectView(frame: bounds)
+            blur.material = .fullScreenUI
+            blur.blendingMode = .behindWindow
+            blur.state = .active
+            blur.autoresizingMask = [.width, .height]
+            addSubview(blur)
+            blurView = blur
+        }
 
         pill.wantsLayer = true
         pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
@@ -262,8 +295,10 @@ final class AgentShieldContentView: NSView {
     /// Dim the screen and spell the state out while the unlock dialog is up;
     /// go back to a bare badge when it goes away.
     func setAuthMode(_ authenticating: Bool) {
+        // With a blur the screen is already obscured; the dim only matters for
+        // the see-through shield, where it marks "locked" during auth.
         layer?.backgroundColor = NSColor.black
-            .withAlphaComponent(authenticating ? 0.35 : 0).cgColor
+            .withAlphaComponent(authenticating && !isBlurred ? 0.35 : 0).cgColor
         collapseTimer?.invalidate()
         collapseTimer = nil
         if authenticating {
