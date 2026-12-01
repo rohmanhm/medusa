@@ -237,7 +237,10 @@ final class ShieldController {
 /// both reads as "locked" and gives stray clicks something to land on.
 final class AgentShieldContentView: NSView {
     private static let fullText = "🔒 Locked — AI apps can keep working · press any key or click to unlock"
-    private static let compactText = "🔒 Locked"
+    /// Stays up for the whole lock: Touch ID only listens once a key or click
+    /// has raised the unlock dialog, so resting a finger on the sensor at a
+    /// bare "Locked" badge does nothing and reads as a broken sensor.
+    private static let compactText = "🔒 Locked · press any key to unlock"
     private static let collapseDelay: TimeInterval = 8
 
     private let pill = NSView()
