@@ -213,8 +213,16 @@ final class SelfTestRunner: NSObject, NSApplicationDelegate {
         }
         log("Medusa lock-test: locking for \(Int(seconds))s, then auto-releasing.")
 
+        // `--lock-test N --agent` exercises agent mode: the real keyboard and
+        // mouse are blocked, input an app posts passes, the shield is see-through.
+        let agentMode = CommandLine.arguments.contains("--agent")
         power.begin()
-        shield.show()
+        // `--blur` / `--no-blur` force the agent-mode blur either way.
+        let blurred: Bool? = CommandLine.arguments.contains("--blur") ? true
+            : CommandLine.arguments.contains("--no-blur") ? false : nil
+        shield.show(agentMode: agentMode, blurred: blurred)
+        if CommandLine.arguments.contains("--capturable") { shield.setHiddenFromCapture(false) }
+        tap.agentMode = agentMode
         guard tap.start() else {
             shield.hide()
             power.end()
@@ -222,7 +230,9 @@ final class SelfTestRunner: NSObject, NSApplicationDelegate {
             exit(2)
         }
 
-        log("LOCKED — all input is blocked. Auto-release in \(Int(seconds))s (no auth needed).")
+        log(agentMode
+            ? "LOCKED (agent mode) — real keyboard and mouse are blocked; apps can still type and click. Auto-release in \(Int(seconds))s (no auth needed)."
+            : "LOCKED — all input is blocked. Auto-release in \(Int(seconds))s (no auth needed).")
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [self] in
             tap.stop()
             shield.hide()

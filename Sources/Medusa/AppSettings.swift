@@ -17,6 +17,12 @@ enum AppSettings {
         static let hotKeyDisplay = "hotKeyDisplay"
         static let backstopMinutes = "backstopMinutes"
         static let keepAwake = "keepAwake"
+        /// Agent mode: while locked, input that apps post (AI agents typing and
+        /// clicking) passes through and the shield is see-through.
+        static let agentPassThrough = "agentPassThrough"
+        /// Agent mode: blur the screen for people in the room. The overlay is
+        /// excluded from screen capture, so agents still see it sharp.
+        static let agentBlurScreen = "agentBlurScreen"
         static let showClock = "showClock"
         static let showDate = "showDate"
         static let showHint = "showHint"
@@ -71,6 +77,8 @@ enum AppSettings {
             // without a reboot. "Never" remains available for open-ended locks.
             Keys.backstopMinutes: 240,
             Keys.keepAwake: true,
+            Keys.agentPassThrough: false,
+            Keys.agentBlurScreen: false,
             Keys.showClock: true,
             Keys.showDate: true,
             Keys.showHint: true,
@@ -122,6 +130,12 @@ enum AppSettings {
 
     /// Hold the keep-awake power assertion while locked.
     static var keepAwake: Bool { defaults.bool(forKey: Keys.keepAwake) }
+
+    /// Let AI apps keep typing, clicking and seeing the screen behind the lock.
+    static var agentPassThrough: Bool { defaults.bool(forKey: Keys.agentPassThrough) }
+
+    /// Blur the agent-mode lock screen so a passer-by can't read it.
+    static var agentBlurScreen: Bool { defaults.bool(forKey: Keys.agentBlurScreen) }
 
     static var showClock: Bool { defaults.bool(forKey: Keys.showClock) }
     static var showDate: Bool { defaults.bool(forKey: Keys.showDate) }

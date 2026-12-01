@@ -49,6 +49,28 @@ final class LockController {
 
     private(set) var isLocked = false
 
+    /// Reads the agent-mode setting. Latched once per lock (below) so flipping
+    /// the setting mid-lock can never leave a see-through shield over a tap
+    /// that swallows app input, or the reverse.
+    private let agentMode: () -> Bool
+    private var agentModeThisLock = false
+
+    /// Agent mode only: an unlock dialog nobody answers is taken down after
+    /// this long. A bumped key must not park the dialog — and Medusa's focus —
+    /// over the agents' work until the human comes back.
+    private let agentAuthTimeout: TimeInterval
+    private var authTimeout: Timer?
+
+    /// Agent mode only: captures which app had focus before the unlock dialog
+    /// took it, and returns the call that gives it back.
+    private let rememberFocus: () -> () -> Void
+    private var restoreFocus: (() -> Void)?
+
+    /// True while an AppKit alert is up over the lowered shield. Agent mode
+    /// swallows the real mouse, so without this the alert could not be
+    /// dismissed until the backstop fired.
+    private var shieldLoweredForAlert = false
+
     /// Notifies observers (the menu bar) that lock state changed.
     var onStateChange: (() -> Void)?
 
@@ -74,7 +96,10 @@ final class LockController {
         shield: ShieldController = ShieldController(),
         auth: Authenticator = Authenticator(),
         permissionsGranted: @escaping () -> Bool = { Permissions.allGranted },
-        keepAwake: KeepAwakeController = KeepAwakeController()
+        keepAwake: KeepAwakeController = KeepAwakeController(),
+        agentMode: @escaping () -> Bool = { AppSettings.agentPassThrough },
+        agentAuthTimeout: TimeInterval = 60,
+        rememberFocus: @escaping () -> () -> Void = LockController.rememberFrontmostApp
     ) {
         self.maxLockDurationOverride = maxLockDuration
         self.tap = tap
@@ -82,6 +107,26 @@ final class LockController {
         self.auth = auth
         self.permissionsGranted = permissionsGranted
         self.keepAwake = keepAwake
+        self.agentMode = agentMode
+        self.agentAuthTimeout = agentAuthTimeout
+        self.rememberFocus = rememberFocus
+    }
+
+    /// Remembers the frontmost app (when it isn't Medusa) and returns the call
+    /// that hands focus back to it.
+    static let rememberFrontmostApp: () -> () -> Void = {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        else { return {} }
+        return {
+            guard !app.isTerminated else { return }
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: app)
+                app.activate()
+            } else {
+                app.activate(options: [])
+            }
+        }
     }
 
     func toggle() {
@@ -101,11 +146,13 @@ final class LockController {
 
         // Arm the shield + tap first so a slow keep-awake alert can never leave
         // the user staring at a black screen that isn't actually blocking input.
-        shield.show()
-        tap.onInteraction = { [weak self] in self?.beginAuth() }
+        agentModeThisLock = agentMode()
+        shield.show(agentMode: agentModeThisLock)
+        armTap()
         guard tap.start() else {
             // Fail open: never trap the user behind a non-blocking shield.
             shield.hide()
+            agentModeThisLock = false
             Log.lock.error("lock refused: event tap would not start")
             onLockFailed?()
             return
@@ -120,8 +167,22 @@ final class LockController {
         isLocked = true
         startBackstop()
         startSessionObservers()
-        Log.lock.notice("locked forceKeepAwake=\(forceKeepAwake, privacy: .public)")
+        Log.lock.notice(
+            "locked forceKeepAwake=\(forceKeepAwake, privacy: .public) agentMode=\(self.agentModeThisLock, privacy: .public)"
+        )
         onStateChange?()
+    }
+
+    /// Point the tap at this lock: the unlock cue, the latched mode, and the
+    /// live "must the real mouse get through" answer agent mode needs per
+    /// event — true while the unlock dialog, or an alert of ours, is up.
+    private func armTap() {
+        tap.onInteraction = { [weak self] in self?.beginAuth() }
+        tap.agentMode = agentModeThisLock
+        tap.isAuthenticating = { [weak self] in
+            guard let self else { return false }
+            return self.auth.isAuthenticating || self.shieldLoweredForAlert
+        }
     }
 
     /// Manual unlock request (e.g. from the menu) — routes through the same auth
@@ -140,7 +201,9 @@ final class LockController {
         }
         let wasAuthenticating = auth.isAuthenticating
         if !wasAuthenticating { shield.setAuthMode(true) }
+        shieldLoweredForAlert = true
         work()
+        shieldLoweredForAlert = false
         if isLocked, !auth.isAuthenticating {
             shield.setAuthMode(false)
         }
@@ -156,8 +219,18 @@ final class LockController {
 
         // Dialog already up — leave it alone. The next click/Enter after it
         // dismisses will cue again (InputTap no longer latches across attempts).
-        guard !auth.isAuthenticating else { return }
+        guard !auth.isAuthenticating else {
+            // Someone is at the dialog: give them a fresh timeout.
+            if agentModeThisLock { startAuthTimeout() }
+            return
+        }
 
+        if agentModeThisLock {
+            // Only the first attempt of a run captures: on a retry Medusa is
+            // already frontmost and would otherwise overwrite the real answer.
+            if restoreFocus == nil { restoreFocus = rememberFocus() }
+            startAuthTimeout()
+        }
         shield.setAuthMode(true)
         // Re-front on EVERY attempt, not just the first lock. An accessory
         // (menu-bar) app that isn't frontmost cannot reliably re-present
@@ -168,6 +241,7 @@ final class LockController {
 
         auth.authenticate(reason: "unlock your Mac") { [weak self] outcome in
             guard let self, self.isLocked else { return }
+            self.stopAuthTimeout()
             // System lock may have taken over mid-evaluate — don't re-raise our UI.
             if self.systemScreenLocked {
                 self.tap.rearm()
@@ -187,6 +261,7 @@ final class LockController {
                 // locked and let the next click / Enter summon the dialog again.
                 self.shield.setAuthMode(false)
                 self.tap.rearm()
+                self.returnFocus()
 
             case .retryAuthSoon:
                 // The system took the dialog away. Try once more ourselves; if
@@ -225,8 +300,12 @@ final class LockController {
         Log.lock.notice("unlocked: \(reason, privacy: .public)")
         stopBackstop()
         stopSessionObservers()
+        stopAuthTimeout()
         auth.reset()
         tap.stop()
+        tap.agentMode = false
+        agentModeThisLock = false
+        shieldLoweredForAlert = false
         shield.hide()
         keepAwake.setLockHold(nil)
         wedgeCount = 0
@@ -234,6 +313,9 @@ final class LockController {
         forceKeepAwakeThisLock = false
         systemScreenLocked = false
         isLocked = false
+        // Medusa took focus for the unlock dialog; give it back to the app
+        // that had it. A no-op unless agent mode captured one.
+        returnFocus()
         onStateChange?()
     }
 
@@ -367,6 +449,8 @@ final class LockController {
     /// only exit. That must never happen again.
     private func yieldToSystemLock() {
         guard isLocked else { return }
+        stopAuthTimeout()
+        restoreFocus = nil
         auth.reset()
         // Stop, don't just rearm: a live session tap can still interfere with
         // loginwindow input even when Secure Event Input is supposed to bypass it.
@@ -397,9 +481,38 @@ final class LockController {
     /// the next key or click presents a new dialog.
     private func cancelAuth() {
         guard isLocked, auth.isAuthenticating else { return }
+        stopAuthTimeout()
         auth.reset()
         shield.setAuthMode(false)
         tap.rearm()
+        returnFocus()
+    }
+
+    // MARK: - Agent mode
+
+    private func startAuthTimeout() {
+        stopAuthTimeout()
+        guard agentAuthTimeout > 0 else { return }
+        let timer = Timer(timeInterval: agentAuthTimeout, repeats: false) { [weak self] _ in
+            guard let self, self.isLocked, self.auth.isAuthenticating else { return }
+            Log.lock.notice("auth dialog unanswered — taken down so agents keep the screen")
+            self.cancelAuth()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        authTimeout = timer
+    }
+
+    private func stopAuthTimeout() {
+        authTimeout?.invalidate()
+        authTimeout = nil
+    }
+
+    /// Hand keyboard focus back to the app that had it before the unlock
+    /// dialog. A no-op outside agent mode (nothing was captured).
+    private func returnFocus() {
+        let restore = restoreFocus
+        restoreFocus = nil
+        restore?()
     }
 
     /// Re-hold the keep-awake assertion, re-enable the tap, and re-front the
@@ -418,7 +531,7 @@ final class LockController {
         // orderFront; if we somehow reaffirm with nothing installed, re-arm from
         // scratch so the lock is real again rather than a hollow isLocked flag.
         if !tap.isActive {
-            tap.onInteraction = { [weak self] in self?.beginAuth() }
+            armTap()
             if !tap.start() {
                 // Can't block input — fail open rather than pretend.
                 unlock(because: "event tap would not restart")
@@ -429,7 +542,7 @@ final class LockController {
             tap.ensureEnabled()
         }
         if !shield.isShown {
-            shield.show()
+            shield.show(agentMode: agentModeThisLock)
         } else {
             shield.reaffirm()
         }

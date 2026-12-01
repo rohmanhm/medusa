@@ -6,6 +6,12 @@ import CoreGraphics
 protocol InputBlocker: AnyObject {
     var onInteraction: (() -> Void)? { get set }
     var isActive: Bool { get }
+    /// Agent mode for the current lock: input an app posts passes through and
+    /// the real mouse is swallowed (see `InputPolicy`). Set before `start()`.
+    var agentMode: Bool { get set }
+    /// Whether the unlock dialog is up — the moment the real mouse must be let
+    /// through in agent mode. Read on the main thread, per event.
+    var isAuthenticating: (() -> Bool)? { get set }
     func start() -> Bool
     func stop()
     func rearm()
@@ -49,6 +55,9 @@ final class InputTap: InputBlocker {
     /// Fired on the main thread when the user clicks or presses a key while
     /// locked — the cue to present Touch ID / password.
     var onInteraction: (() -> Void)?
+
+    var agentMode = false
+    var isAuthenticating: (() -> Bool)?
 
     private(set) var isActive = false
 
@@ -136,23 +145,49 @@ final class InputTap: InputBlocker {
             break
         }
 
+        guard let kind = Self.kind(of: type) else {
+            return Unmanaged.passUnretained(event)
+        }
+        // Hardware input carries no source process; input an app posts carries
+        // the poster's pid. That is the whole hardware-vs-agent distinction.
+        let decision = InputPolicy.decision(
+            kind: kind,
+            postedByApp: event.getIntegerValueField(.eventSourceUnixProcessID) != 0,
+            agentMode: agentMode,
+            authenticating: isAuthenticating?() ?? false
+        )
+
         // Click, Enter/Return, or any other keyDown → ask the controller to
         // present Touch ID. Coalesce only within this run-loop turn; after the
         // hop runs, the next intentional action cues again. The controller
         // no-ops while a dialog is already in flight.
-        if isCue(type, event: event) {
+        if decision.cuesUnlock {
             scheduleCue()
         }
 
-        // Mouse events ALWAYS pass through (see the type doc): the shield
-        // absorbs them, and the auth dialog / Force Quit stay reachable.
-        if isMouse(type) {
-            return Unmanaged.passUnretained(event)
-        }
+        // Classic lock: mouse events ALWAYS pass through (see the type doc) —
+        // the shield absorbs them, and the auth dialog / Force Quit stay
+        // reachable. Keyboard and scroll are swallowed for the whole lock;
+        // password typing in the system dialog bypasses the tap via Secure
+        // Event Input regardless. Agent mode changes both — see `InputPolicy`.
+        return decision.swallow ? nil : Unmanaged.passUnretained(event)
+    }
 
-        // Keyboard and scroll: swallowed for the whole lock. Password typing in
-        // the system dialog bypasses the tap via Secure Event Input regardless.
-        return nil
+    static func kind(of type: CGEventType) -> InputPolicy.Kind? {
+        switch type {
+        case .keyDown:
+            return .keyDown
+        case .keyUp, .flagsChanged:
+            return .keyOther
+        case .scrollWheel:
+            return .scroll
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            return .mouseDown
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            return .mouseOther
+        default:
+            return nil
+        }
     }
 
     private func scheduleCue() {
@@ -162,29 +197,6 @@ final class InputTap: InputBlocker {
             guard let self else { return }
             self.cueScheduled = false
             self.onInteraction?()
-        }
-    }
-
-    /// Intentional unlock cues: any keyDown (Enter/Return included — keycodes 36
-    /// and 76 are just keyDowns like the rest) or mouse button down. keyUp /
-    /// flags / scroll never summon the dialog.
-    private func isCue(_ type: CGEventType, event: CGEvent) -> Bool {
-        switch type {
-        case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private func isMouse(_ type: CGEventType) -> Bool {
-        switch type {
-        case .leftMouseDown, .leftMouseUp,
-             .rightMouseDown, .rightMouseUp,
-             .otherMouseDown, .otherMouseUp:
-            return true
-        default:
-            return false
         }
     }
 

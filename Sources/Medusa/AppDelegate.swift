@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
@@ -13,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private let preempt = SystemLockPreemptMonitor()
     private var settings: SettingsWindowController?
     private var updater: UpdaterController?
+
+    /// Watches for the two grants landing after launch (first run).
+    private let permissionsStatus = PermissionsStatus()
+    private var permissionsSink: AnyCancellable?
 
     override init() {
         let keepAwake = KeepAwakeController()
@@ -115,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         // First run (or revoked permissions): walk the user through setup.
         guard Permissions.allGranted else {
+            rearmHotKeysWhenPermitted()
             showSettings(tab: .permissions)
             return
         }
@@ -128,6 +134,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 level: AppSettings.keepAwakeDefaultLevel
             )
         }
+    }
+
+    /// A global key monitor installed before the process is trusted stays deaf
+    /// even after the grant, so a first-run user who flips the toggles and
+    /// presses the shortcut gets nothing until they relaunch. Re-install both
+    /// hotkeys the moment the grants land instead.
+    private func rearmHotKeysWhenPermitted() {
+        permissionsSink = permissionsStatus.$grants
+            .map(\.all)
+            .removeDuplicates()
+            .filter { $0 }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.hotKey.stop()
+                self.hotKey.start()
+                self.keepAwakeHotKey.stop()
+                self.keepAwakeHotKey.start()
+                self.permissionsSink = nil
+                Log.lock.notice("permissions granted — hotkeys re-armed")
+            }
+        permissionsStatus.start()
     }
 
     private func performLockToggle() {
