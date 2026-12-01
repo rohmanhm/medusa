@@ -7,6 +7,8 @@ final class FakeInputBlocker: InputBlocker {
     var onInteraction: (() -> Void)?
     private(set) var isActive = false
     var startSucceeds = true
+    var agentMode = false
+    var isAuthenticating: (() -> Bool)?
 
     func start() -> Bool {
         isActive = startSucceeds
@@ -204,5 +206,130 @@ final class LockControllerTests: XCTestCase {
 
         lock.handleSessionEvent(.systemScreenDidUnlock)
         XCTAssertNil(keepAwake.effectiveLevel)
+    }
+
+    // MARK: Agent mode — AI apps keep working behind the lock
+
+    private var focusCaptured = 0
+    private var focusRestored = 0
+
+    private func makeAgentLock(
+        authTimeout: TimeInterval = 30,
+        agentMode: @escaping () -> Bool = { true }
+    ) -> LockController {
+        focusCaptured = 0
+        focusRestored = 0
+        return LockController(
+            tap: tap,
+            shield: shield,
+            auth: Authenticator(evaluate: dialog.evaluate),
+            permissionsGranted: { true },
+            keepAwake: keepAwake,
+            agentMode: agentMode,
+            agentAuthTimeout: authTimeout,
+            rememberFocus: { [unowned self] in
+                self.focusCaptured += 1
+                return { self.focusRestored += 1 }
+            }
+        )
+    }
+
+    func testAClassicLockKeepsTheShieldAbsorbingClicks() {
+        lock.lock()
+
+        XCTAssertFalse(tap.agentMode)
+        XCTAssertEqual(shield.windowsPassClicksThrough, [false])
+        XCTAssertEqual(shield.windowsAreSeeThrough, [false])
+    }
+
+    func testAnAgentModeLockLetsAppsClickThroughAndTellsTheTap() {
+        let lock = makeAgentLock()
+        lock.lock()
+
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertTrue(tap.agentMode)
+        XCTAssertEqual(shield.windowsPassClicksThrough, [true])
+        XCTAssertEqual(shield.windowsAreSeeThrough, [true])
+        XCTAssertEqual(tap.isAuthenticating?(), false)
+    }
+
+    func testAnAgentModeUnlockAttemptAbsorbsClicksUntilTheHumanBacksOut() {
+        let lock = makeAgentLock()
+        lock.lock()
+
+        tap.cue()
+        XCTAssertEqual(dialog.presented, 1)
+        XCTAssertEqual(tap.isAuthenticating?(), true)
+        XCTAssertEqual(shield.windowsPassClicksThrough, [false])
+
+        dialog.answer(success: false, error: .userCancel)
+        spin()
+
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertEqual(tap.isAuthenticating?(), false)
+        XCTAssertEqual(shield.windowsPassClicksThrough, [true])
+        // The app the agent was typing into gets its keyboard focus back.
+        XCTAssertEqual(focusCaptured, 1)
+        XCTAssertEqual(focusRestored, 1)
+    }
+
+    /// A bumped key must not park the auth dialog over the agents' work forever.
+    func testAnAgentModeAuthDialogNobodyAnswersTimesOutAndHandsTheScreenBack() {
+        let lock = makeAgentLock(authTimeout: 0.1)
+        lock.lock()
+
+        tap.cue()
+        XCTAssertEqual(dialog.presented, 1)
+        spin(0.4)
+
+        XCTAssertEqual(dialog.cancelled, 1)
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertEqual(shield.windowsPassClicksThrough, [true])
+        XCTAssertEqual(focusRestored, 1)
+
+        // The next real key still summons a fresh dialog.
+        tap.cue()
+        XCTAssertEqual(dialog.presented, 2)
+    }
+
+    func testAClassicAuthDialogNeverTimesOut() {
+        let lock = makeAgentLock(authTimeout: 0.1, agentMode: { false })
+        lock.lock()
+
+        tap.cue()
+        spin(0.4)
+
+        XCTAssertEqual(dialog.cancelled, 0)
+        XCTAssertTrue(dialog.isUp)
+        // Classic mode never captures or moves focus.
+        XCTAssertEqual(focusCaptured, 0)
+    }
+
+    func testAnAgentModeUnlockReleasesEverything() {
+        let lock = makeAgentLock()
+        lock.lock()
+
+        tap.cue()
+        dialog.answer(success: true)
+        spin()
+
+        XCTAssertFalse(lock.isLocked)
+        XCTAssertFalse(shield.isShown)
+        XCTAssertFalse(tap.isActive)
+    }
+
+    /// The mode is latched per lock: flipping the setting mid-lock must not
+    /// leave a see-through shield over a tap that swallows app input.
+    func testTheModeIsLatchedForTheWholeLock() {
+        var agentMode = true
+        let lock = makeAgentLock(agentMode: { agentMode })
+        lock.lock()
+        agentMode = false
+
+        lock.handleSessionEvent(.didWake)
+        spin()
+
+        XCTAssertTrue(tap.agentMode)
+        XCTAssertEqual(shield.windowsPassClicksThrough, [true])
     }
 }

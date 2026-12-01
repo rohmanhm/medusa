@@ -26,6 +26,7 @@ struct GeneralPane: View {
 
     @AppStorage(AppSettings.Keys.lockOnLaunch) private var lockOnLaunch = false
     @AppStorage(AppSettings.Keys.backstopMinutes) private var backstopMinutes = 240
+    @AppStorage(AppSettings.Keys.agentPassThrough) private var agentPassThrough = false
     @AppStorage(AppSettings.Keys.systemLockPreemptEnabled) private var systemLockPreempt = false
     @AppStorage(AppSettings.Keys.systemLockPreemptIdleMinutes) private var preemptIdleMinutes = 5
 
@@ -78,6 +79,19 @@ struct GeneralPane: View {
                 Text("Keyboard Shortcut")
             } footer: {
                 SettingsFooter("Works from any app. Click the shortcut, then type a new key combination.")
+            }
+
+            Section {
+                Toggle("Let AI apps keep working while locked", isOn: $agentPassThrough)
+            } header: {
+                Text("AI Agents")
+            } footer: {
+                SettingsFooter("When on, the lock stops your real keyboard and mouse but lets "
+                    + "apps type, click and see the screen, so an AI agent driving the Mac "
+                    + "keeps going. The lock screen becomes see-through with a small badge "
+                    + "instead of the black shield. Any app on this Mac can send input in "
+                    + "this mode — Medusa is an input shield, not a security boundary. "
+                    + "Applies from the next lock.")
             }
 
             Section {

@@ -35,6 +35,12 @@ login password.
   stay clickable).
 - **Touch ID / Apple Watch / password unlock** — press any key or click, then
   authenticate.
+- **Agent mode** — optional (Settings → General → AI Agents, or the menu):
+  the lock stops your *real* keyboard and mouse but lets apps keep typing,
+  clicking and seeing the screen, so an AI agent that drives the Mac keeps
+  working while you're away. The black shield becomes a see-through overlay
+  with a small badge that stays out of screenshots. Any app on the Mac can
+  send input in this mode — it is an input shield, not a security boundary.
 - **Can't trap you** — a canceled unlock always lets you try again, a wedged
   auth dialog fails open, and an absolute backstop releases the lock no matter
   what. Force-shutdown is never the only way out.
@@ -241,6 +247,7 @@ replacement — but unlike a raw event-tap locker, it will not strand you.
 | Piece | Implementation |
 | --- | --- |
 | Input blocking | Active session-level `CGEventTap` (head-insert) that returns `nil` to swallow keyboard + scroll. Mouse events always pass through — the shield window absorbs the click. |
+| Agent mode | The tap reads each event's source process (`eventSourceUnixProcessID`): hardware input has none and is swallowed, input an app posts passes. The shield turns clear, click-through and capture-excluded, so the tap also swallows real clicks — except while the auth dialog is up. An unanswered auth dialog is taken down after 30 s and focus returns to the app that had it. |
 | Unlock under lock | Touch ID never touches the event stream; password typing bypasses the tap via macOS Secure Event Input; mouse is always live so the dialog stays clickable. |
 | Lock screen | One borderless `NSWindow` per display at `CGShieldingWindowLevel()`, dropped to the screen-saver level during auth so the system dialog shows on top. |
 | Stay awake | `IOPMAssertionCreateWithName` with `PreventUserIdleDisplaySleep`. |

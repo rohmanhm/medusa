@@ -10,6 +10,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let lockItem = NSMenuItem(title: "Lock Now", action: nil, keyEquivalent: "")
+    private let agentModeItem = NSMenuItem(title: "Let AI Apps Work While Locked", action: nil, keyEquivalent: "")
     private let keepAwakeItem = NSMenuItem(title: "Keep Awake", action: nil, keyEquivalent: "")
     private let keepAwakeMenu = NSMenu()
     private let aboutItem = NSMenuItem(title: "About Medusa", action: nil, keyEquivalent: "")
@@ -48,6 +49,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         lockItem.action = #selector(lockTapped)
         menu.addItem(lockItem)
 
+        agentModeItem.target = self
+        agentModeItem.action = #selector(agentModeTapped)
+        menu.addItem(agentModeItem)
+
         keepAwakeItem.submenu = keepAwakeMenu
         menu.addItem(keepAwakeItem)
 
@@ -83,7 +88,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     /// Reflects the current lock state in the menu label and icon.
     func setLocked(_ locked: Bool) {
         lockItem.title = locked ? "Unlock" : "Lock Now"
+        refreshAgentMode()
         refreshState()
+    }
+
+    private func refreshAgentMode() {
+        agentModeItem.state = AppSettings.agentPassThrough ? .on : .off
+    }
+
+    @objc private func agentModeTapped() {
+        UserDefaults.standard.set(!AppSettings.agentPassThrough, forKey: AppSettings.Keys.agentPassThrough)
+        refreshAgentMode()
     }
 
     /// Session/hold change path — refresh icon, header, and countdown.
@@ -334,6 +349,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func defaultsChanged() {
         DispatchQueue.main.async { [weak self] in
             self?.refreshShortcut()
+            self?.refreshAgentMode()
             self?.refreshState()
         }
     }

@@ -5,8 +5,12 @@ import QuartzCore
 /// A borderless window that can become key so it absorbs any stray events the
 /// tap lets through (e.g. mouse clicks during authentication).
 final class ShieldWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    /// False for an agent-mode shield: it must never take keyboard focus from
+    /// the app an agent is typing into.
+    var allowsKey = true
+
+    override var canBecomeKey: Bool { allowsKey }
+    override var canBecomeMain: Bool { allowsKey }
 }
 
 /// Debounce for overlay rebuilds. Frame/add changes coalesce quickly; a
@@ -41,6 +45,13 @@ final class ShieldController {
     /// HDMI) lands under the dialog like the rest instead of on top of it.
     private var isAuthenticating = false
 
+    /// Agent mode for the current lock: the overlays are see-through, pass
+    /// clicks to the apps below, and stay out of screenshots, so an AI agent can
+    /// keep seeing and driving the Mac. The tap swallows the real mouse instead
+    /// (see `InputPolicy`). While the auth dialog is up the overlays absorb
+    /// clicks again, so a click meant for the dialog can't land on an app.
+    private var agentMode = false
+
     /// The display layout to cover, one frame per display. Injected so the
     /// rebuild path can be driven without real screens.
     private let frames: () -> [NSRect]
@@ -50,6 +61,10 @@ final class ShieldController {
     }
 
     var windowLevels: [NSWindow.Level] { windows.map(\.level) }
+    var windowsPassClicksThrough: [Bool] { windows.map(\.ignoresMouseEvents) }
+    var windowsAreSeeThrough: [Bool] { windows.map { !$0.isOpaque } }
+    var windowsHiddenFromCapture: [Bool] { windows.map { $0.sharingType == .none } }
+    var windowsCanBecomeKey: [Bool] { windows.map(\.canBecomeKey) }
 
     /// The display layout the current overlays were built for. `screensChanged`
     /// compares against this so a notification that doesn't actually change the
@@ -64,9 +79,10 @@ final class ShieldController {
         ))
     }
 
-    func show() {
+    func show(agentMode: Bool = false) {
         guard !isShown else { return }
         isShown = true
+        self.agentMode = agentMode
         rebuild()
         NotificationCenter.default.addObserver(
             self,
@@ -88,6 +104,7 @@ final class ShieldController {
         windows.removeAll()
         screenSignature = []
         isAuthenticating = false
+        agentMode = false
         isShown = false
     }
 
@@ -104,6 +121,12 @@ final class ShieldController {
     private func applyAuthMode(to window: ShieldWindow) {
         window.level = level
         (window.contentView as? ShieldContentView)?.setAuthMode(isAuthenticating)
+        if agentMode {
+            // Click-through for agents; a real click target only while the
+            // dialog is up (the tap lets the real mouse through then).
+            window.ignoresMouseEvents = !isAuthenticating
+            (window.contentView as? AgentShieldContentView)?.setAuthMode(isAuthenticating)
+        }
     }
 
     /// Bring the overlays back after sleep/wake or a session switch without
@@ -118,7 +141,8 @@ final class ShieldController {
         for window in windows {
             window.orderFrontRegardless()
         }
-        NSApp.activate(ignoringOtherApps: true)
+        // Agent mode never takes focus: an agent may be mid-keystroke.
+        if !agentMode { NSApp.activate(ignoringOtherApps: true) }
     }
 
     /// A display change (hot-plug, resolution, arrangement) means we need fresh
@@ -151,9 +175,9 @@ final class ShieldController {
         windows = next
         screenSignature = layout
         previous.forEach { $0.orderOut(nil) }
-        NSApp.activate(ignoringOtherApps: true)
+        if !agentMode { NSApp.activate(ignoringOtherApps: true) }
         Log.lock.notice(
-            "shield built displays=\(layout.count, privacy: .public) authenticating=\(self.isAuthenticating, privacy: .public)"
+            "shield built displays=\(layout.count, privacy: .public) authenticating=\(self.isAuthenticating, privacy: .public) agentMode=\(self.agentMode, privacy: .public)"
         )
     }
 
@@ -165,17 +189,100 @@ final class ShieldController {
             defer: false
         )
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        window.backgroundColor = .black
-        window.isOpaque = true
         window.hasShadow = false
-        window.ignoresMouseEvents = false
         window.isReleasedWhenClosed = false
-        window.contentView = ShieldContentView(frame: NSRect(origin: .zero, size: frame.size))
+        let contentFrame = NSRect(origin: .zero, size: frame.size)
+        if agentMode {
+            window.backgroundColor = .clear
+            window.isOpaque = false
+            window.allowsKey = false
+            // Keep the lock badge out of the screenshots agents work from.
+            window.sharingType = .none
+            window.contentView = AgentShieldContentView(frame: contentFrame)
+        } else {
+            window.backgroundColor = .black
+            window.isOpaque = true
+            window.ignoresMouseEvents = false
+            window.contentView = ShieldContentView(frame: contentFrame)
+        }
         applyAuthMode(to: window)
         window.setFrame(frame, display: true)
-        window.makeKeyAndOrderFront(nil)
+        if !agentMode { window.makeKeyAndOrderFront(nil) }
         window.orderFrontRegardless()
         return window
+    }
+}
+
+/// The agent-mode lock screen: nothing but a small badge, so the apps an AI
+/// agent is driving stay fully visible. The badge names the state for a
+/// passer-by, then shrinks to a lock glyph so it isn't a static block burning
+/// into an OLED panel. While the auth dialog is up the whole screen dims, which
+/// both reads as "locked" and gives stray clicks something to land on.
+final class AgentShieldContentView: NSView {
+    private static let fullText = "🔒 Locked — AI apps can keep working · press any key or click to unlock"
+    private static let compactText = "🔒 Locked"
+    private static let collapseDelay: TimeInterval = 8
+
+    private let pill = NSView()
+    private let label = NSTextField(labelWithString: AgentShieldContentView.fullText)
+    private var collapseTimer: Timer?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        pill.wantsLayer = true
+        pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
+        pill.layer?.cornerRadius = 14
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(pill)
+
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.textColor = NSColor.white.withAlphaComponent(0.92)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(label)
+
+        NSLayoutConstraint.activate([
+            pill.centerXAnchor.constraint(equalTo: centerXAnchor),
+            // Clear of the menu bar and the notch.
+            pill.topAnchor.constraint(equalTo: topAnchor, constant: 44),
+            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -14),
+            label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -6)
+        ])
+        scheduleCollapse()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { collapseTimer?.invalidate() }
+
+    /// Dim the screen and spell the state out while the unlock dialog is up;
+    /// go back to a bare badge when it goes away.
+    func setAuthMode(_ authenticating: Bool) {
+        layer?.backgroundColor = NSColor.black
+            .withAlphaComponent(authenticating ? 0.35 : 0).cgColor
+        collapseTimer?.invalidate()
+        collapseTimer = nil
+        if authenticating {
+            label.stringValue = Self.fullText
+            pill.alphaValue = 1
+        } else {
+            scheduleCollapse()
+        }
+    }
+
+    private func scheduleCollapse() {
+        collapseTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.collapseDelay, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.label.stringValue = Self.compactText
+            self.pill.alphaValue = 0.6
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        collapseTimer = timer
     }
 }
 

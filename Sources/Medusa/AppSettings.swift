@@ -17,6 +17,9 @@ enum AppSettings {
         static let hotKeyDisplay = "hotKeyDisplay"
         static let backstopMinutes = "backstopMinutes"
         static let keepAwake = "keepAwake"
+        /// Agent mode: while locked, input that apps post (AI agents typing and
+        /// clicking) passes through and the shield is see-through.
+        static let agentPassThrough = "agentPassThrough"
         static let showClock = "showClock"
         static let showDate = "showDate"
         static let showHint = "showHint"
@@ -71,6 +74,7 @@ enum AppSettings {
             // without a reboot. "Never" remains available for open-ended locks.
             Keys.backstopMinutes: 240,
             Keys.keepAwake: true,
+            Keys.agentPassThrough: false,
             Keys.showClock: true,
             Keys.showDate: true,
             Keys.showHint: true,
@@ -122,6 +126,9 @@ enum AppSettings {
 
     /// Hold the keep-awake power assertion while locked.
     static var keepAwake: Bool { defaults.bool(forKey: Keys.keepAwake) }
+
+    /// Let AI apps keep typing, clicking and seeing the screen behind the lock.
+    static var agentPassThrough: Bool { defaults.bool(forKey: Keys.agentPassThrough) }
 
     static var showClock: Bool { defaults.bool(forKey: Keys.showClock) }
     static var showDate: Bool { defaults.bool(forKey: Keys.showDate) }
