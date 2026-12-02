@@ -426,7 +426,8 @@ final class LockController {
             if !tap.start() {
                 // Can't block input — fail open rather than pretend.
                 unlock(because: "event tap would not restart")
-                onLockFailed?()
+                // The idle lock may have put it straight back on.
+                if !isLocked { onLockFailed?() }
                 return
             }
         } else {

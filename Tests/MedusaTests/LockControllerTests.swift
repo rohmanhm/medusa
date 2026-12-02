@@ -218,4 +218,38 @@ final class LockControllerTests: XCTestCase {
 
         XCTAssertEqual(lockedWhenAnnounced, [true])
     }
+
+    func testALockThatCanNoLongerBlockInputSaysItFailed() {
+        var failures = 0
+        lock.onLockFailed = { failures += 1 }
+        lock.lock()
+        tap.stop()
+        tap.startSucceeds = false
+
+        lock.handleSessionEvent(.didWake)
+
+        XCTAssertFalse(lock.isLocked)
+        XCTAssertEqual(failures, 1)
+    }
+
+    /// The idle lock can put that same lock straight back on, with a tap that
+    /// works. Saying it failed would bring up Settings on a locked Mac.
+    func testALockThatIsStraightBackOnHasNotFailed() {
+        var failures = 0
+        lock.onLockFailed = { failures += 1 }
+        lock.lock()
+        tap.stop()
+        tap.startSucceeds = false
+        lock.onStateChange = { [unowned self] in
+            self.tap.startSucceeds = true
+            if !self.lock.isLocked { self.lock.lock(forceKeepAwake: true) }
+        }
+
+        lock.handleSessionEvent(.didWake)
+
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertEqual(failures, 0)
+        lock.onStateChange = nil
+        lock.handleSessionEvent(.systemScreenDidUnlock)
+    }
 }
