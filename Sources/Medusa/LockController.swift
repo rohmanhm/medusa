@@ -115,9 +115,13 @@ final class LockController {
         keepAwakeWarned = false
         forceKeepAwakeThisLock = forceKeepAwake
         systemScreenLocked = false
+        // On before anyone hears about it. Placing the Lock hold tells the
+        // engine's observers, and the idle monitor answers by locking a Mac it
+        // still sees as open: it locked again from inside this call until the
+        // stack ran out.
+        isLocked = true
         placeLockHold()
 
-        isLocked = true
         startBackstop()
         startSessionObservers()
         Log.lock.notice("locked forceKeepAwake=\(forceKeepAwake, privacy: .public)")
@@ -422,7 +426,8 @@ final class LockController {
             if !tap.start() {
                 // Can't block input — fail open rather than pretend.
                 unlock(because: "event tap would not restart")
-                onLockFailed?()
+                // The idle lock may have put it straight back on.
+                if !isLocked { onLockFailed?() }
                 return
             }
         } else {
