@@ -169,14 +169,20 @@ enum LockPolicy {
     /// keep-awake promise (often hands-off watching) and idle ≠ away, so
     /// locking on top of it reads as broken. The ⌃⌘Q chord stays live, and
     /// protection resumes the moment the Session ends.
+    ///
+    /// `systemScreenLocked`: macOS's own lock screen is up. The Mac is locked
+    /// already, and a Shield would cover the password field.
     static func idlePreempt(
         enabled: Bool,
         isLocked: Bool,
         idleSeconds: TimeInterval,
         thresholdSeconds: TimeInterval,
-        sessionActive: Bool = false
+        sessionActive: Bool = false,
+        systemScreenLocked: Bool = false
     ) -> PreemptAction {
-        guard enabled, !isLocked, !sessionActive, thresholdSeconds > 0, idleSeconds >= thresholdSeconds else {
+        guard enabled, !isLocked, !sessionActive, !systemScreenLocked,
+              thresholdSeconds > 0, idleSeconds >= thresholdSeconds
+        else {
             return .none
         }
         return .autoLock

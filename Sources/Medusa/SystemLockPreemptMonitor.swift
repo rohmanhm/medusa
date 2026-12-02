@@ -37,13 +37,59 @@ final class SystemLockPreemptMonitor {
     /// turns off or a tap is successfully created.
     private var chordTapInstallFailed = false
 
+    /// How long the Mac had been idle when an auto-lock last failed to engage.
+    /// The next try waits a whole idle period more. Input clears it.
+    ///
+    /// A lock that cannot start (a permission taken away) fails every time and
+    /// brings Settings to the front every time. Trying again at once never
+    /// returned; trying at every poll would cover an agent's work.
+    private var failedAtIdle: TimeInterval = 0
+
     /// Suppresses a race-loss warning for system-lock notifications that arrive
     /// around our own auto-lock attempt. Window is short.
     private var suppressRaceLossUntil: Date?
 
-    private static let idlePollInterval: TimeInterval = 2
     /// ANSI "Q" — Control+Command+Q is the system Lock Screen shortcut.
     private static let lockScreenKeyCode: Int64 = 12
+
+    private let idleSeconds: () -> TimeInterval
+    private let systemScreenIsLocked: () -> Bool
+    private let makeChordTap: (CGEventMask, UnsafeMutableRawPointer) -> CFMachPort?
+    private let pollInterval: TimeInterval
+
+    /// The parameters are the system boundaries: the idle clock, macOS's own
+    /// lock screen, and the tap that watches for ⌃⌘Q. The app takes the
+    /// defaults.
+    init(
+        idleSeconds: @escaping () -> TimeInterval = SystemLockPreemptMonitor.hidIdleSeconds,
+        systemScreenIsLocked: @escaping () -> Bool = { SystemSession.isScreenLocked },
+        makeChordTap: @escaping (CGEventMask, UnsafeMutableRawPointer) -> CFMachPort? = SystemLockPreemptMonitor.sessionKeyTap,
+        pollInterval: TimeInterval = 2
+    ) {
+        self.idleSeconds = idleSeconds
+        self.systemScreenIsLocked = systemScreenIsLocked
+        self.makeChordTap = makeChordTap
+        self.pollInterval = pollInterval
+    }
+
+    static func hidIdleSeconds() -> TimeInterval {
+        // kCGAnyInputEventType == (CGEventType)(~0)
+        CGEventSource.secondsSinceLastEventType(
+            .hidSystemState,
+            eventType: CGEventType(rawValue: ~UInt32(0))!
+        )
+    }
+
+    static func sessionKeyTap(mask: CGEventMask, refcon: UnsafeMutableRawPointer) -> CFMachPort? {
+        CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: preemptChordTapCallback,
+            userInfo: refcon
+        )
+    }
 
     func start() {
         guard defaultsObserver == nil else { return }
@@ -106,7 +152,7 @@ final class SystemLockPreemptMonitor {
 
     private func startIdleTimer() {
         guard idleTimer == nil else { return }
-        let timer = Timer(timeInterval: Self.idlePollInterval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
             self?.pollIdle()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -123,18 +169,16 @@ final class SystemLockPreemptMonitor {
     private func pollIdle() {
         guard AppSettings.systemLockPreemptEnabled, !isMedusaLocked(), !isSessionActive() else { return }
 
-        // kCGAnyInputEventType == (CGEventType)(~0)
-        let idle = CGEventSource.secondsSinceLastEventType(
-            .hidSystemState,
-            eventType: CGEventType(rawValue: ~UInt32(0))!
-        )
+        let idle = idleSeconds()
+        if idle < failedAtIdle { failedAtIdle = 0 }
         let threshold = AppSettings.systemLockPreemptIdleDuration
         guard LockPolicy.idlePreempt(
             enabled: true,
             isLocked: false,
-            idleSeconds: idle,
+            idleSeconds: idle - failedAtIdle,
             thresholdSeconds: threshold,
-            sessionActive: isSessionActive()
+            sessionActive: isSessionActive(),
+            systemScreenLocked: systemScreenIsLocked()
         ) == .autoLock else { return }
 
         requestAutoLock()
@@ -146,6 +190,7 @@ final class SystemLockPreemptMonitor {
         stopChordTap()
         onAutoLock?()
         // If lock failed (permissions), re-arm while still unlocked.
+        failedAtIdle = isMedusaLocked() ? 0 : idleSeconds()
         reconcile()
     }
 
@@ -159,14 +204,7 @@ final class SystemLockPreemptMonitor {
 
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: preemptChordTapCallback,
-            userInfo: refcon
-        ) else {
+        guard let tap = makeChordTap(mask, refcon) else {
             chordTapInstallFailed = true
             onTapFailed?()
             return
